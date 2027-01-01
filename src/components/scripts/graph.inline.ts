@@ -29,37 +29,34 @@ import {
     return r.length > 1 && r.charAt(r.length - 1) === "/" ? r.slice(0, -1) : r;
   }
 
+  // One promise per script, so whoever asks while it is loading waits for the same load.
+  // A failed load is not kept, so the next graph tries again.
+  var scripts = {};
   function loadScript(src) {
-    var existing = document.querySelector('script[src="' + src + '"]');
-    if (existing) return Promise.resolve();
-    return new Promise(function (resolve, reject) {
-      var script = document.createElement("script");
-      script.src = src;
-      script.crossOrigin = "anonymous";
-      script.onload = resolve;
-      script.onerror = function (err) {
-        script.remove();
-        reject(err);
-      };
-      document.head.appendChild(script);
-    });
+    if (!scripts[src]) {
+      scripts[src] = new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        script.src = src;
+        script.crossOrigin = "anonymous";
+        script.onload = resolve;
+        script.onerror = function (err) {
+          script.remove();
+          delete scripts[src];
+          reject(err);
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return scripts[src];
   }
 
   // D3 and PixiJS are about 450 KB compressed, so they are only fetched when a graph is
   // about to be seen: a local graph near the viewport, or the global graph opened.
-  // A failed load is not kept, so the next graph tries again.
-  var libraries = null;
   function loadLibraries() {
-    if (!libraries) {
-      libraries = Promise.all([
-        loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
-        loadScript("https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.js"),
-      ]).catch(function (err) {
-        libraries = null;
-        throw err;
-      });
-    }
-    return libraries;
+    return Promise.all([
+      loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
+      loadScript("https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.js"),
+    ]);
   }
 
   function showLoadError(container) {
