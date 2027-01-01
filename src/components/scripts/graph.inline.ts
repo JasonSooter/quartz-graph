@@ -100,26 +100,24 @@ import {
       return resolved || fallback;
     }
 
-    async function renderGraph(graph, fullSlug, renderGeneration) {
+    // `isCurrent` says whether this render is still wanted. Local and global renders can be
+    // superseded while they wait, and must then leave the (shared) container alone.
+    async function renderGraph(graph, fullSlug, isCurrent) {
       try {
         await loadLibraries();
       } catch (err) {
         console.error("[Graph] Failed to load libraries:", err);
-        showLoadError(graph);
+        if (isCurrent()) showLoadError(graph);
         return function () {};
       }
       var d3 = window.d3;
       var PIXI = window.PIXI;
+      if (!isCurrent()) return function () {};
 
       var slug = simplifySlugN(fullSlug);
       if (slug === "") slug = "index";
       var visited = getVisited();
       removeAllChildren(graph);
-
-      if (renderGeneration !== undefined && renderGeneration !== currentRenderGeneration) {
-        console.log("[Graph] Stale render, skipping");
-        return function () {};
-      }
 
       var config = JSON.parse(graph.dataset["cfg"] || "{}");
       var enableDrag = config.drag;
@@ -148,6 +146,7 @@ import {
         console.error("[Graph] Error loading data:", err);
         return function () {};
       }
+      if (!isCurrent()) return function () {};
 
       var width = graph.offsetWidth;
       var height = Math.max(graph.offsetHeight, 250);
@@ -275,6 +274,10 @@ import {
         eventMode: "static",
       });
 
+      if (!isCurrent()) {
+        app.destroy(true);
+        return function () {};
+      }
       graph.appendChild(app.canvas);
 
       var stage = new PIXI.Container();
@@ -710,6 +713,9 @@ import {
     function showGlobalGraph() {
       cleanupGlobal();
       var thisGeneration = globalGeneration;
+      var isCurrent = function () {
+        return thisGeneration === globalGeneration;
+      };
       var currentSlug = getSlugFromUrl();
       for (var i = 0; i < globalContainers.length; i++) {
         var container = globalContainers[i];
@@ -722,10 +728,10 @@ import {
         var graphContainer = container.querySelector(".global-graph-container");
         if (graphContainer) {
           (function (gc) {
-            renderGraph(gc, currentSlug, undefined)
+            renderGraph(gc, currentSlug, isCurrent)
               .then(function (cleanup) {
                 // closed (or reopened) while the libraries were loading
-                if (thisGeneration === globalGeneration) globalCleanups.push(cleanup);
+                if (isCurrent()) globalCleanups.push(cleanup);
                 else cleanup();
               })
               .catch(function (err) {
@@ -769,15 +775,18 @@ import {
     function renderLocal() {
       cleanupLocal();
       var thisGeneration = ++currentRenderGeneration;
+      var isCurrent = function () {
+        return thisGeneration === currentRenderGeneration;
+      };
       var slug = getSlugFromUrl();
       addToVisited(slug);
 
       var localContainers = document.querySelectorAll(".graph-container");
       for (var i = 0; i < localContainers.length; i++) {
         whenVisible(localContainers[i], function (container) {
-          renderGraph(container, slug, thisGeneration)
+          renderGraph(container, slug, isCurrent)
             .then(function (cleanup) {
-              if (thisGeneration === currentRenderGeneration) {
+              if (isCurrent()) {
                 localCleanups.push(cleanup);
               } else {
                 cleanup();
