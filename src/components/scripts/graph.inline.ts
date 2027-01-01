@@ -37,40 +37,43 @@ import {
       script.src = src;
       script.crossOrigin = "anonymous";
       script.onload = resolve;
-      script.onerror = reject;
+      script.onerror = function (err) {
+        script.remove();
+        reject(err);
+      };
       document.head.appendChild(script);
     });
   }
 
-  Promise.all([
-    loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
-    loadScript("https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.js"),
-  ])
-    .then(function () {
-      initGraph();
-    })
-    .catch(function (err) {
-      console.error("[Graph] Failed to load libraries:", err);
-      var containers = document.querySelectorAll(".graph-container");
-      for (var i = 0; i < containers.length; i++) {
-        containers[i].textContent = "Graph could not load. Check your network connection.";
-        containers[i].style.display = "flex";
-        containers[i].style.alignItems = "center";
-        containers[i].style.justifyContent = "center";
-        containers[i].style.color = "var(--gray)";
-        containers[i].style.fontSize = "0.9rem";
-      }
-    });
+  // D3 and PixiJS are about 450 KB compressed, so they are only fetched when a graph is
+  // about to be seen: a local graph near the viewport, or the global graph opened.
+  // A failed load is not kept, so the next graph tries again.
+  var libraries = null;
+  function loadLibraries() {
+    if (!libraries) {
+      libraries = Promise.all([
+        loadScript("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
+        loadScript("https://cdn.jsdelivr.net/npm/pixi.js@8/dist/pixi.js"),
+      ]).catch(function (err) {
+        libraries = null;
+        throw err;
+      });
+    }
+    return libraries;
+  }
+
+  function showLoadError(container) {
+    container.textContent = "Graph could not load. Check your network connection.";
+    container.style.display = "flex";
+    container.style.alignItems = "center";
+    container.style.justifyContent = "center";
+    container.style.color = "var(--gray)";
+    container.style.fontSize = "0.9rem";
+  }
+
+  initGraph();
 
   function initGraph() {
-    var d3 = window.d3;
-    var PIXI = window.PIXI;
-
-    if (!d3 || !PIXI) {
-      console.error("[Graph] Libraries not loaded");
-      return;
-    }
-
     var localStorageKey = "graph-visited";
 
     function getVisited() {
@@ -98,6 +101,16 @@ import {
     }
 
     async function renderGraph(graph, fullSlug, renderGeneration) {
+      try {
+        await loadLibraries();
+      } catch (err) {
+        console.error("[Graph] Failed to load libraries:", err);
+        showLoadError(graph);
+        return function () {};
+      }
+      var d3 = window.d3;
+      var PIXI = window.PIXI;
+
       var slug = simplifySlugN(fullSlug);
       if (slug === "") slug = "index";
       var visited = getVisited();
@@ -651,6 +664,7 @@ import {
     var localCleanups = [];
     var globalCleanups = [];
     var currentRenderGeneration = 0;
+    var globalGeneration = 0;
 
     function cleanupLocal() {
       for (var i = 0; i < localCleanups.length; i++) {
@@ -660,6 +674,7 @@ import {
     }
 
     function cleanupGlobal() {
+      globalGeneration++;
       for (var i = 0; i < globalCleanups.length; i++) {
         globalCleanups[i]();
       }
@@ -694,6 +709,7 @@ import {
 
     function showGlobalGraph() {
       cleanupGlobal();
+      var thisGeneration = globalGeneration;
       var currentSlug = getSlugFromUrl();
       for (var i = 0; i < globalContainers.length; i++) {
         var container = globalContainers[i];
@@ -708,7 +724,9 @@ import {
           (function (gc) {
             renderGraph(gc, currentSlug, undefined)
               .then(function (cleanup) {
-                globalCleanups.push(cleanup);
+                // closed (or reopened) while the libraries were loading
+                if (thisGeneration === globalGeneration) globalCleanups.push(cleanup);
+                else cleanup();
               })
               .catch(function (err) {
                 console.error("[Graph] Global render error:", err);
@@ -726,6 +744,28 @@ import {
       }
     }
 
+    // Calls `render(container)` once the container is on screen or close to it. A container
+    // that is not displayed (e.g. hidden on mobile) never is, so it costs nothing.
+    function whenVisible(container, render) {
+      var observer = new IntersectionObserver(
+        function (entries) {
+          if (
+            !entries.some(function (entry) {
+              return entry.isIntersecting;
+            })
+          )
+            return;
+          observer.disconnect();
+          render(container);
+        },
+        { rootMargin: "200px" },
+      );
+      observer.observe(container);
+      localCleanups.push(function () {
+        observer.disconnect();
+      });
+    }
+
     function renderLocal() {
       cleanupLocal();
       var thisGeneration = ++currentRenderGeneration;
@@ -734,17 +774,19 @@ import {
 
       var localContainers = document.querySelectorAll(".graph-container");
       for (var i = 0; i < localContainers.length; i++) {
-        (function (container) {
+        whenVisible(localContainers[i], function (container) {
           renderGraph(container, slug, thisGeneration)
             .then(function (cleanup) {
               if (thisGeneration === currentRenderGeneration) {
                 localCleanups.push(cleanup);
+              } else {
+                cleanup();
               }
             })
             .catch(function (err) {
               console.error("[Graph] Local render error:", err);
             });
-        })(localContainers[i]);
+        });
       }
     }
 
